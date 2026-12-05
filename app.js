@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.1.1';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -1630,7 +1630,7 @@
     up: 'https://www.googleapis.com/upload/drive/v3',
     folder: 'Gym Salinas',
     photos: 'Fotos',
-    data: 'gym_salinas_datos.json'
+    data: 'gym_salinas_datos.json', copy: 'gym_salinas_copia_semana_pasada.json'
   };
   let gToken = null, gTokenExp = 0;
   function tokenValid() { return !!gToken && Date.now() < gTokenExp - 60000; }
@@ -1694,6 +1694,17 @@
     const j = await r.json();
     return j && Array.isArray(j.files) && j.files[0] && typeof j.files[0].id === 'string' ? j.files[0].id : null;
   }
+  // Las versiones 1.1.0 dejaban una copia con fecha en el nombre. Si no existe la copia
+  // única, la más reciente de esas pasa a llamarse así. No se borra nada.
+  let copyChecked = false;
+  async function driveFixOldCopy(root) {
+    if (await driveFind(GOOGLE.copy, root, false)) return;
+    const q = "name contains 'gym_salinas_copia_' and trashed=false and '" + qEsc(root) + "' in parents";
+    const r = await gfetch(GOOGLE.api + '/files?spaces=drive&pageSize=20&orderBy=createdTime%20desc&fields=files(id,name)&q=' + encodeURIComponent(q));
+    const j = await r.json();
+    const old = j && Array.isArray(j.files) ? j.files.find(f => f && typeof f.id === 'string' && /^gym_salinas_copia_\d{4}-\d{2}-\d{2}\.json$/.test(f.name)) : null;
+    if (old) await gfetch(GOOGLE.api + '/files/' + encodeURIComponent(old.id) + '?fields=id', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: GOOGLE.copy }) });
+  }
   async function driveFolder(name, parent) {
     const id = await driveFind(name, parent, true);
     if (id) return id;
@@ -1728,14 +1739,21 @@
       save();
     }
     const json = new Blob([JSON.stringify({ app: 'gym-salinas', format: 1, version: APP_VERSION, exportedAt: new Date().toISOString(), state: S, photos: {} })], { type: 'application/json' });
+    if (!copyChecked) { await driveFixOldCopy(root); copyChecked = true; }
     const did = await driveFind(GOOGLE.data, root, false);
-    if (did) await driveUpdate(did, json);
-    else await driveCreate({ name: GOOGLE.data, parents: [root], mimeType: 'application/json' }, json);
+    // Una vez por semana, antes de reescribir el respaldo, lo que había pasa a la copia
+    // de la semana pasada. Siempre son 2 archivos: el respaldo y esa copia, reescritos.
     const wk = ymd(mondayOf(new Date()));
     if (S.drive.week !== wk) {
-      await driveCreate({ name: 'gym_salinas_copia_' + today() + '.json', parents: [root], mimeType: 'application/json' }, json);
-      S.drive.week = wk;
+      let prev = json;
+      if (did) prev = await (await gfetch(GOOGLE.api + '/files/' + encodeURIComponent(did) + '?alt=media')).blob();
+      const cid = await driveFind(GOOGLE.copy, root, false);
+      if (cid) await driveUpdate(cid, prev);
+      else await driveCreate({ name: GOOGLE.copy, parents: [root], mimeType: 'application/json' }, prev);
+      S.drive.week = wk; save();
     }
+    if (did) await driveUpdate(did, json);
+    else await driveCreate({ name: GOOGLE.data, parents: [root], mimeType: 'application/json' }, json);
     S.drive.last = Date.now(); S.drive.pending = false; S.lastBackup = Date.now();
     save();
   }
@@ -1806,7 +1824,7 @@
     if (!d) {
       add(card, [
         h('div', { class: 'between' }, h('span', { class: 'strong', text: 'Google Drive' }), h('span', { class: 'pill gray', text: 'No conectado' })),
-        h('p', { class: 'small muted', text: 'Al conectarlo, cada entreno terminado se copia a la carpeta Gym Salinas de tu Drive. Google te pedirá permiso una vez.' }),
+        h('p', { class: 'small muted', text: 'Al conectarlo, cada entreno terminado se guarda en la carpeta Gym Salinas de tu Drive, siempre en el mismo archivo.' }),
         h('button', { class: 'btn btn-primary', onclick: () => driveRun('connect') }, 'Conectar Google Drive'),
         inResumen ? null : h('button', { class: 'btn', onclick: () => driveRun('restore') }, 'Recuperar desde Drive')]);
       return card;
