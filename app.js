@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.0.1';
+  const APP_VERSION = '1.1.0';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -144,7 +144,7 @@
     return { restSet: 150, restEx: 120, warn: 20, dark: false, weightDays: 14, photoDays: 42, tg: { barras: { salto: true, ayuda: true, extra: false }, fondos: { ayuda: true, extra: false } } };
   }
   function emptyState() {
-    return { v: 1, settings: defaultSettings(), workouts: [], active: null, timer: null, days: {}, weights: [], photoSets: [], hiitSpeeds: {}, custom: [], sportTimer: null, lastBackup: null, seeded: false };
+    return { v: 1, settings: defaultSettings(), workouts: [], active: null, timer: null, days: {}, weights: [], photoSets: [], hiitSpeeds: {}, custom: [], sportTimer: null, lastBackup: null, seeded: false, drive: null };
   }
   function newSet() {
     return { id: uid(), warmup: false, done: false, face: null, doneAt: null, kg: null, each: null, count: 2, reps: null, ayuda: null, extra: null, salto: false, nivel: null, secs: null, sw: null };
@@ -258,6 +258,11 @@
     if (raw.sportTimer && num(raw.sportTimer.startedAt, 0, 9e15)) st.sportTimer = { startedAt: raw.sportTimer.startedAt };
     st.lastBackup = num(raw.lastBackup, 0, 9e15);
     st.seeded = raw.seeded === true;
+    if (raw.drive && typeof raw.drive === 'object') {
+      const d0 = raw.drive, photos = {};
+      if (d0.photos && typeof d0.photos === 'object') for (const k of Object.keys(d0.photos)) if (k.length <= 60 && typeof d0.photos[k] === 'string' && /^[A-Za-z0-9_-]{5,200}$/.test(d0.photos[k])) photos[k] = d0.photos[k];
+      st.drive = { email: str(d0.email, 120), week: isYmd(d0.week) ? d0.week : null, last: num(d0.last, 0, 9e15), pending: d0.pending === true, photos };
+    }
     return st;
   }
 
@@ -296,7 +301,8 @@
   };
 
   let saveTimer = null, saving = false, saveAgain = false, lastGoodAt = 0;
-  function save() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 150); }
+  // Guarda a más tardar 120 ms después del primer cambio, aunque sigas tocando cosas.
+  function save() { if (saveTimer) return; saveTimer = setTimeout(flush, 120); }
   async function flush() {
     clearTimeout(saveTimer); saveTimer = null;
     if (!DB.db) return;
@@ -535,7 +541,7 @@
     S.workouts.push(w);
     S.active = w.id; S.timer = null;
     if (S.days[w.date] && S.days[w.date].rest) S.days[w.date].rest = false;
-    save(); askPersist();
+    flush(); askPersist();
     go('entreno');
   }
   function nextPending(w, exclude) { return w.order.find(k => k !== exclude && w.ex[k] && w.ex[k].status === 'pending') || null; }
@@ -662,9 +668,10 @@
     w.current = null; w.warmupDone = true;
     S.active = null; S.timer = null;
     lastGoodAt = 0;
-    save();
+    flush();
     ui.resumenId = w.id;
     go('resumen', true);
+    driveAfterWorkout(w.id);
   }
 
   // ================= Cronómetros =================
@@ -814,7 +821,8 @@
     const lp = S.photoSets[S.photoSets.length - 1];
     if (!lp) out.push(['Saca tu primera tanda de fotos de progreso.', 'Fotos', () => go('fotos')]);
     else if (daysBetween(lp.date, t) >= S.settings.photoDays) out.push(['Toca una nueva tanda de fotos.', 'Fotos', () => go('fotos')]);
-    if (S.workouts.length > 1 && (!S.lastBackup || Date.now() - S.lastBackup > 7 * DAY_MS)) out.push(['Respaldo pendiente: descárgalo para no perder nada.', 'Respaldar', () => downloadBackup(true)]);
+    if (S.drive && S.drive.pending) out.push(['El respaldo en Google Drive quedó pendiente.', 'Respaldar', () => driveRun('backup')]);
+    else if (!S.drive && S.workouts.length > 1 && (!S.lastBackup || Date.now() - S.lastBackup > 7 * DAY_MS)) out.push(['Respaldo pendiente: conecta Google Drive o descárgalo.', 'Respaldar', () => go('config')]);
     return out.map(r => h('div', { class: 'banner' }, h('span', { text: r[0] }), h('button', { class: 'btn btn-soft', onclick: r[2] }, r[1])));
   }
   function screenInicio() {
@@ -1217,10 +1225,7 @@
         return h('div', { class: 'between', style: { minHeight: '40px' } }, h('span', { class: e.status === 'done' ? 'strong' : 'muted', text: (e.status === 'done' ? '✓ ' : '— ') + exDef(k).name }),
           h('span', { class: 'small muted', text: e.status === 'done' ? summarize(e, exDef(k).kind) : 'No hecho' }));
       })),
-      h('div', { class: 'card', style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-        h('p', { class: 'strong', text: 'Respaldo' }),
-        h('p', { class: 'small muted', text: 'El respaldo automático en Google Drive se activa cuando creemos la llave de Google. Mientras, puedes descargarlo.' }),
-        h('button', { class: 'btn btn-soft', onclick: () => downloadBackup(true) }, 'Descargar respaldo')),
+      driveCard(true),
       h('button', { class: 'btn btn-primary', onclick: () => go('inicio', true) }, 'Listo')
     ];
   }
@@ -1613,6 +1618,211 @@
     });
   }
 
+
+  // ================= Google Drive =================
+  // Inicio de sesión con redirección de Google (sin librerías externas). El permiso es solo
+  // "drive.file": la app ve únicamente los archivos que ella misma crea. El pase de Google se
+  // guarda solo en memoria y dura alrededor de una hora.
+  const GOOGLE = {
+    clientId: '490436394479-8oqte6ehdentpeifo9bir3vtt7ve30sr.apps.googleusercontent.com',
+    scope: 'https://www.googleapis.com/auth/drive.file',
+    api: 'https://www.googleapis.com/drive/v3',
+    up: 'https://www.googleapis.com/upload/drive/v3',
+    folder: 'Gym Salinas',
+    photos: 'Fotos',
+    data: 'gym_salinas_datos.json'
+  };
+  let gToken = null, gTokenExp = 0;
+  function tokenValid() { return !!gToken && Date.now() < gTokenExp - 60000; }
+  function redirectUri() { return location.origin + location.pathname.replace(/[^/]*$/, ''); }
+  async function driveAuth(after) {
+    if (!navigator.onLine) { toast('Necesitas internet para conectar con Google'); return; }
+    const st = uid() + uid() + uid();
+    try { sessionStorage.setItem('gs_oauth_state', st); sessionStorage.setItem('gs_after', JSON.stringify(after || {})); }
+    catch (_) { toast('Este navegador no permite conectar con Google'); return; }
+    await flushNow();
+    const p = new URLSearchParams({ client_id: GOOGLE.clientId, redirect_uri: redirectUri(), response_type: 'token', scope: GOOGLE.scope, include_granted_scopes: 'true', state: st });
+    if (S.drive && S.drive.email) p.set('login_hint', S.drive.email);
+    location.assign('https://accounts.google.com/o/oauth2/v2/auth?' + p.toString());
+  }
+  function readAuthReturn() {
+    const hs = location.hash;
+    if (!hs || hs.length < 2) return null;
+    const p = new URLSearchParams(hs.slice(1));
+    if (!p.has('access_token') && !p.has('error')) return null;
+    let st = null, after = {};
+    try {
+      st = sessionStorage.getItem('gs_oauth_state');
+      after = JSON.parse(sessionStorage.getItem('gs_after') || '{}') || {};
+      sessionStorage.removeItem('gs_oauth_state'); sessionStorage.removeItem('gs_after');
+    } catch (_) { /* nada */ }
+    try { history.replaceState(null, '', location.pathname); } catch (_) { /* nada */ }
+    if (!st || p.get('state') !== st) return { error: 'state', after: {} };
+    if (p.has('error')) return { error: p.get('error'), after };
+    const tok = p.get('access_token') || '';
+    if (!/^[A-Za-z0-9._~+/-]+=*$/.test(tok) || tok.length > 4096) return { error: 'token', after };
+    gToken = tok;
+    gTokenExp = Date.now() + Math.min(3600, Number(p.get('expires_in')) || 3600) * 1000;
+    return { ok: true, after };
+  }
+  async function handleAuthReturn(a) {
+    if (!a.ok) {
+      toast(a.error === 'access_denied' ? 'No diste permiso a Google Drive' : 'No se pudo conectar con Google');
+      if (a.error !== 'state') logError('google', a.error);
+      return;
+    }
+    if (!S.drive) S.drive = { email: '', week: null, last: null, pending: false, photos: {} };
+    save();
+    const what = a.after.do || 'backup';
+    if (what === 'restore') { restoreFromDrive(); return; }
+    await driveBackupNow(a.after.do === 'connect' ? 'Google Drive conectado y respaldado' : 'Respaldo en Drive listo');
+  }
+  async function gfetch(url, opt) {
+    opt = opt || {};
+    opt.headers = Object.assign({ Authorization: 'Bearer ' + gToken }, opt.headers || {});
+    const r = await fetch(url, opt);
+    if (r.status === 401) { gToken = null; throw new Error('pase vencido'); }
+    if (!r.ok) throw new Error('Drive respondió ' + r.status);
+    return r;
+  }
+  function qEsc(v) { return v.replace(/\\/g, '\\\\').replace(/'/g, "\\'"); }
+  async function driveFind(name, parent, folder) {
+    let q = "name='" + qEsc(name) + "' and trashed=false";
+    if (folder) q += " and mimeType='application/vnd.google-apps.folder'";
+    if (parent) q += " and '" + qEsc(parent) + "' in parents";
+    const r = await gfetch(GOOGLE.api + '/files?spaces=drive&pageSize=10&orderBy=modifiedTime%20desc&fields=files(id,name)&q=' + encodeURIComponent(q));
+    const j = await r.json();
+    return j && Array.isArray(j.files) && j.files[0] && typeof j.files[0].id === 'string' ? j.files[0].id : null;
+  }
+  async function driveFolder(name, parent) {
+    const id = await driveFind(name, parent, true);
+    if (id) return id;
+    const meta = { name, mimeType: 'application/vnd.google-apps.folder' };
+    if (parent) meta.parents = [parent];
+    const r = await gfetch(GOOGLE.api + '/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) });
+    return (await r.json()).id;
+  }
+  async function driveCreate(meta, blob) {
+    const b = 'gymsalinas' + uid();
+    const body = new Blob(['--' + b + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(meta) + '\r\n--' + b + '\r\nContent-Type: ' + (blob.type || 'application/octet-stream') + '\r\n\r\n', blob, '\r\n--' + b + '--']);
+    const r = await gfetch(GOOGLE.up + '/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + b }, body });
+    return (await r.json()).id;
+  }
+  async function driveUpdate(id, blob) {
+    await gfetch(GOOGLE.up + '/files/' + encodeURIComponent(id) + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': blob.type }, body: blob });
+  }
+  async function backupToDrive() {
+    if (!tokenValid()) throw new Error('sin pase');
+    if (!S.drive.email) {
+      try { const r = await gfetch(GOOGLE.api + '/about?fields=user(emailAddress)'); const j = await r.json(); S.drive.email = str(j && j.user && j.user.emailAddress, 120); } catch (e) { logError('drive correo', e); }
+    }
+    const root = await driveFolder(GOOGLE.folder, null);
+    const fotos = await driveFolder(GOOGLE.photos, root);
+    const up = S.drive.photos;
+    for (const ps of S.photoSets) for (const pose of POSES) {
+      const id = ps.photos[pose];
+      if (!id || up[id]) continue;
+      const blob = await DB.get(PH, id);
+      if (!blob) continue;
+      up[id] = await driveCreate({ name: ps.date + '_' + pose + '_' + id.slice(-5) + '.jpg', parents: [fotos] }, blob);
+      save();
+    }
+    const json = new Blob([JSON.stringify({ app: 'gym-salinas', format: 1, version: APP_VERSION, exportedAt: new Date().toISOString(), state: S, photos: {} })], { type: 'application/json' });
+    const did = await driveFind(GOOGLE.data, root, false);
+    if (did) await driveUpdate(did, json);
+    else await driveCreate({ name: GOOGLE.data, parents: [root], mimeType: 'application/json' }, json);
+    const wk = ymd(mondayOf(new Date()));
+    if (S.drive.week !== wk) {
+      await driveCreate({ name: 'gym_salinas_copia_' + today() + '.json', parents: [root], mimeType: 'application/json' }, json);
+      S.drive.week = wk;
+    }
+    S.drive.last = Date.now(); S.drive.pending = false; S.lastBackup = Date.now();
+    save();
+  }
+  async function driveBackupNow(okMsg) {
+    if (ui.driveBusy) return;
+    ui.driveBusy = true; ui.driveError = null; render();
+    try { await backupToDrive(); toast(okMsg || 'Respaldo en Drive listo'); }
+    catch (e) { logError('drive respaldo', e); S.drive.pending = true; save(); ui.driveError = 'No se pudo respaldar. Revisa tu internet y toca Reintentar.'; }
+    finally { ui.driveBusy = false; render(); }
+  }
+  function driveRun(what, extra) {
+    if (what === 'backup' && tokenValid()) { driveBackupNow(); return; }
+    if (what === 'restore' && tokenValid()) { restoreFromDrive(); return; }
+    driveAuth(Object.assign({ do: what, route: ui.route === 'resumen' ? null : ui.route }, extra || {}));
+  }
+  function driveAfterWorkout(wid) {
+    if (!S.drive) return;
+    S.drive.pending = true; save(); render();
+    if (!navigator.onLine) return;
+    if (tokenValid()) driveBackupNow();
+    else driveAuth({ do: 'backup', resumen: wid });
+  }
+  async function restoreFromDrive() {
+    ui.driveBusy = true; render();
+    try {
+      const root = await driveFind(GOOGLE.folder, null, true);
+      const did = root ? await driveFind(GOOGLE.data, root, false) : null;
+      if (!did) { toast('No encontré respaldos de Gym Salinas en tu Drive'); return; }
+      const data = await (await gfetch(GOOGLE.api + '/files/' + encodeURIComponent(did) + '?alt=media')).json();
+      if (!data || data.app !== 'gym-salinas' || data.format !== 1) { toast('El respaldo de Drive no es válido'); return; }
+      const ns = normalizeState(data.state);
+      const when = typeof data.exportedAt === 'string' ? data.exportedAt.slice(0, 10) : '';
+      ui.driveBusy = false; render();
+      confirmBox('¿Recuperar desde Drive?', (isYmd(when) ? 'Respaldo del ' + fmtShort(when) + ': ' : '') + ns.workouts.length + ' entrenos. Reemplaza los datos de este teléfono; antes guardo una copia de lo que hay.', 'Recuperar', async () => {
+        try {
+          ui.driveBusy = true; render();
+          await DB.put(KV, 'before_restore_' + Date.now(), S);
+          const map = (ns.drive && ns.drive.photos) || {};
+          let n = 0;
+          for (const ps of ns.photoSets) for (const pose of POSES) {
+            const id = ps.photos[pose];
+            if (!id || !map[id] || await DB.get(PH, id)) continue;
+            const b = await (await gfetch(GOOGLE.api + '/files/' + encodeURIComponent(map[id]) + '?alt=media')).blob();
+            if (!/^image\//.test(b.type) || b.size > 20e6) continue;
+            await DB.put(PH, id, b); n++;
+          }
+          S = ns;
+          if (!S.drive) S.drive = { email: '', week: null, last: null, pending: false, photos: map };
+          await flushNow();
+          ui.route = S.active ? 'entreno' : 'inicio';
+          toast('Datos recuperados desde Drive' + (n ? ' con ' + n + ' fotos' : ''));
+        } catch (e) { logError('drive recuperar', e); toast('No se pudo recuperar. Intenta de nuevo.'); }
+        finally { ui.driveBusy = false; render(); }
+      });
+    } catch (e) { logError('drive buscar', e); toast('No se pudo leer tu Drive. Intenta de nuevo.'); }
+    finally { if (ui.driveBusy) { ui.driveBusy = false; render(); } }
+  }
+  function driveDisconnect() {
+    confirmBox('¿Desconectar Google Drive?', 'Tus respaldos siguen en tu Drive. La app deja de subir copias hasta que vuelvas a conectarla.', 'Desconectar', () => {
+      if (gToken) { fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(gToken), { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }).catch(() => {}); }
+      gToken = null; S.drive = null; save(); render(); toast('Google Drive desconectado');
+    }, true);
+  }
+  function driveCard(inResumen) {
+    const d = S.drive;
+    const card = h('div', { class: 'card', style: { display: 'flex', flexDirection: 'column', gap: '10px' } });
+    const last = d && d.last ? fmtShort(ymd(d.last)) + ' ' + fmtHM(d.last) : 'todavía no';
+    if (!d) {
+      add(card, [
+        h('div', { class: 'between' }, h('span', { class: 'strong', text: 'Google Drive' }), h('span', { class: 'pill gray', text: 'No conectado' })),
+        h('p', { class: 'small muted', text: 'Al conectarlo, cada entreno terminado se copia a la carpeta Gym Salinas de tu Drive. Google te pedirá permiso una vez.' }),
+        h('button', { class: 'btn btn-primary', onclick: () => driveRun('connect') }, 'Conectar Google Drive'),
+        inResumen ? null : h('button', { class: 'btn', onclick: () => driveRun('restore') }, 'Recuperar desde Drive')]);
+      return card;
+    }
+    const state = ui.driveBusy ? 'Subiendo…' : d.pending ? 'Pendiente' : 'Al día';
+    add(card, [
+      h('div', { class: 'between' }, h('span', { class: 'strong', text: 'Google Drive' }), h('span', { class: 'pill ' + (d.pending && !ui.driveBusy ? 'gray' : 'ok'), text: state })),
+      h('p', { class: 'small muted', text: (d.email ? d.email + ' · ' : '') + 'Último respaldo: ' + last }),
+      ui.driveError ? h('p', { class: 'small', style: { color: 'var(--bad)' }, text: ui.driveError }) : null,
+      h('button', { class: 'btn ' + (d.pending ? 'btn-primary' : 'btn-soft'), disabled: ui.driveBusy ? true : null, onclick: () => driveRun('backup') }, d.pending ? (ui.driveError ? 'Reintentar' : 'Respaldar ahora') : 'Respaldar de nuevo')]);
+    if (!inResumen) add(card, [
+      h('button', { class: 'btn', disabled: ui.driveBusy ? true : null, onclick: () => driveRun('restore') }, 'Recuperar desde Drive'),
+      h('button', { class: 'btn-link', onclick: driveDisconnect }, 'Desconectar')]);
+    return card;
+  }
+
   // ================= Pantalla: Configuración =================
   function screenConfig() {
     const st = S.settings;
@@ -1654,10 +1864,8 @@
         selRow('Pesarme', st.weightDays, [[7, 'Cada semana'], [14, 'Cada 2 semanas'], [21, 'Cada 3 semanas'], [28, 'Cada 4 semanas']], v => { st.weightDays = v; }),
         selRow('Fotos de progreso', st.photoDays, [[28, 'Cada 4 semanas'], [42, 'Cada 6 semanas'], [56, 'Cada 8 semanas']], v => { st.photoDays = v; })),
       h('h2', { text: 'Respaldo' }),
-      h('div', { class: 'card', style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-        h('div', { class: 'between' }, h('span', { class: 'strong', text: 'Google Drive' }), h('span', { class: 'pill gray', text: 'Pendiente' })),
-        h('p', { class: 'small muted', text: 'Se activa cuando creemos la llave de Google. Guardará una copia en la carpeta Gym Salinas de juansalinasaus@gmail.com al terminar cada entreno.' }),
-        h('p', { class: 'small', text: 'Último respaldo: ' + (S.lastBackup ? fmtShort(ymd(S.lastBackup)) + ' ' + fmtHM(S.lastBackup) : 'nunca') })),
+      driveCard(false),
+      h('p', { class: 'small muted', text: 'Respaldo a mano (archivo en el teléfono):' }),
       h('div', { class: 'grid2' },
         h('button', { class: 'btn', onclick: () => downloadBackup(true) }, 'Guardar respaldo'),
         h('label', { class: 'btn' }, 'Cargar respaldo', fileIn)),
@@ -1707,8 +1915,14 @@
   async function init() {
     await load();
     if (S.active) ui.route = 'entreno';
+    const auth = readAuthReturn();
+    if (auth && auth.after) {
+      if (auth.after.resumen && S.workouts.some(x => x.id === auth.after.resumen)) { ui.resumenId = auth.after.resumen; ui.route = 'resumen'; }
+      else if (auth.after.route && SCREENS[auth.after.route] && !S.active) ui.route = auth.after.route;
+    }
     try { history.replaceState({ route: ui.route }, ''); } catch (_) { /* nada */ }
     render();
+    if (auth) handleAuthReturn(auth);
     checkForgotten();
     setInterval(() => { try { tickTimer(); updateLive(); } catch (e) { logError('reloj', e); } }, 250);
     document.addEventListener('visibilitychange', () => {
