@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.0.0';
+  const APP_VERSION = '1.0.1';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -976,7 +976,7 @@
     const w = activeW();
     if (!w) { setTimeout(() => go('inicio', true), 0); return [h('p', { class: 'muted', text: 'No hay entreno en curso.' })]; }
     const top = h('div', { class: 'topbar' },
-      h('div', { class: 'row' }, pill(w.type), h('span', { class: 'clock' }, ico('clock', 16), h('span', { 'data-live': 'total' }))),
+      h('div', { class: 'row' }, h('button', { class: 'icon-btn sm', 'aria-label': 'Ir al inicio sin terminar', onclick: () => go('inicio') }, ico('home', 18)), pill(w.type), h('span', { class: 'clock' }, ico('clock', 16), h('span', { 'data-live': 'total' }))),
       h('button', { class: 'btn', style: { minHeight: '38px' }, onclick: () => askEnd(w) }, 'Terminar entreno'));
     const out = [top, banners()];
     if (!w.warmupDone) {
@@ -1169,7 +1169,20 @@
   }
   function askEnd(w) {
     const pend = w.order.filter(k => w.ex[k].status === 'pending' && !doneWork(w.ex[k]).length && !(w.ex[k].hiit && w.ex[k].hiit.done));
-    confirmBox('¿Terminar el entreno?', pend.length ? 'Quedan sin hacer: ' + pend.map(k => exDef(k).name).join(', ') + '. Quedarán como no hechos.' : 'Se guarda y ves el resumen del día.', 'Terminar entreno', () => endWorkout(w));
+    modal({
+      title: '¿Terminar el entreno?',
+      body: h('p', { text: pend.length ? 'Quedan sin hacer: ' + pend.map(k => exDef(k).name).join(', ') + '. Quedarán como no hechos.' : 'Se guarda y ves el resumen del día.' }),
+      actions: [
+        { label: 'Terminar entreno', primary: true, onClick: () => endWorkout(w) },
+        { label: 'Borrar este entreno', danger: true, onClick: () => { confirmBox('¿Borrar este entreno?', 'Se borra todo lo que anotaste en él. Úsalo si fue una falsa partida o una prueba.', 'Borrar entreno', () => deleteWorkout(w.id), true); return false; } },
+        { label: 'Seguir entrenando' }
+      ]
+    });
+  }
+  function deleteWorkout(id) {
+    S.workouts = S.workouts.filter(x => x.id !== id);
+    if (S.active === id) { S.active = null; S.timer = null; }
+    save(); go('inicio', true); toast('Entreno borrado');
   }
   function extraModal(w) {
     const nameIn = h('input', { class: 'txt', type: 'text', maxlength: 40, list: 'extra-names', placeholder: 'Abdominales', 'aria-label': 'Nombre del ejercicio' });
@@ -1245,11 +1258,7 @@
           h('label', { class: 'field' }, 'Lento km/h', numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; } }))));
       } else blocks.push(setsCard(w, k, e, d, { live: false }));
     }
-    blocks.push(h('button', { class: 'btn btn-danger', onclick: () => confirmBox('¿Borrar este entreno?', 'Se borra del historial y de los gráficos. No se puede deshacer.', 'Borrar entreno', () => {
-      S.workouts = S.workouts.filter(x => x.id !== w.id);
-      if (S.active === w.id) { S.active = null; S.timer = null; }
-      save(); go('inicio', true); toast('Entreno borrado');
-    }, true) }, 'Borrar este entreno'));
+    blocks.push(h('button', { class: 'btn btn-danger', onclick: () => confirmBox('¿Borrar este entreno?', 'Se borra del historial y de los gráficos. No se puede deshacer.', 'Borrar entreno', () => deleteWorkout(w.id), true) }, 'Borrar este entreno'));
     return blocks;
   }
 
