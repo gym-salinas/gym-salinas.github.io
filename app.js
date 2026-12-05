@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.1.2';
+  const APP_VERSION = '1.1.3';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -261,7 +261,9 @@
     if (raw.drive && typeof raw.drive === 'object') {
       const d0 = raw.drive, photos = {};
       if (d0.photos && typeof d0.photos === 'object') for (const k of Object.keys(d0.photos)) if (k.length <= 60 && typeof d0.photos[k] === 'string' && /^[A-Za-z0-9_-]{5,200}$/.test(d0.photos[k])) photos[k] = d0.photos[k];
-      st.drive = { email: str(d0.email, 120), week: isYmd(d0.week) ? d0.week : null, last: num(d0.last, 0, 9e15), pending: d0.pending === true, photos };
+      const ids = {};
+      if (d0.ids && typeof d0.ids === 'object') for (const k of ['root', 'fotos', 'data']) if (typeof d0.ids[k] === 'string' && /^[A-Za-z0-9_-]{5,200}$/.test(d0.ids[k])) ids[k] = d0.ids[k];
+      st.drive = { email: str(d0.email, 120), week: isYmd(d0.week) ? d0.week : null, last: num(d0.last, 0, 9e15), pending: d0.pending === true, photos, ids };
     }
     return st;
   }
@@ -1671,7 +1673,7 @@
       if (a.error !== 'state') logError('google', a.error);
       return;
     }
-    if (!S.drive) S.drive = { email: '', week: null, last: null, pending: false, photos: {} };
+    if (!S.drive) S.drive = { email: '', week: null, last: null, pending: false, photos: {}, ids: {} };
     save();
     const what = a.after.do || 'backup';
     if (what === 'restore') { restoreFromDrive(); return; }
@@ -1693,6 +1695,27 @@
     const r = await gfetch(GOOGLE.api + '/files?spaces=drive&pageSize=10&orderBy=modifiedTime%20desc&fields=files(id,name)&q=' + encodeURIComponent(q));
     const j = await r.json();
     return j && Array.isArray(j.files) && j.files[0] && typeof j.files[0].id === 'string' ? j.files[0].id : null;
+  }
+  // Cada archivo de Drive tiene un número que no cambia aunque lo muevas o le cambies el nombre.
+  // La app guarda esos números y los usa primero; el nombre es solo el plan B.
+  async function driveAlive(id) {
+    if (!id) return null;
+    const r = await fetch(GOOGLE.api + '/files/' + encodeURIComponent(id) + '?fields=id,trashed,parents', { headers: { Authorization: 'Bearer ' + gToken } });
+    if (r.status === 404) return null;
+    if (r.status === 401) { gToken = null; throw new Error('pase vencido'); }
+    if (!r.ok) throw new Error('Drive respondió ' + r.status);
+    const j = await r.json();
+    return j && j.id === id && !j.trashed ? j : null;
+  }
+  // Dónde está tu carpeta: por su número; si no, donde esté el archivo de datos (aunque la hayas
+  // movido o renombrado); si no, por nombre; y si no existe, se crea.
+  async function driveRoot(ids) {
+    const byId = await driveAlive(ids.root);
+    if (byId) return byId.id;
+    const d = await driveAlive(ids.data) || await driveAlive(await driveFind(GOOGLE.data, null, false));
+    const par = d && Array.isArray(d.parents) && typeof d.parents[0] === 'string' ? await driveAlive(d.parents[0]) : null;
+    if (par) { ids.data = d.id; return par.id; }
+    return driveFolder(GOOGLE.folder, null);
   }
   async function driveFolder(name, parent) {
     const id = await driveFind(name, parent, true);
@@ -1716,8 +1739,12 @@
     if (!S.drive.email) {
       try { const r = await gfetch(GOOGLE.api + '/about?fields=user(emailAddress)'); const j = await r.json(); S.drive.email = str(j && j.user && j.user.emailAddress, 120); } catch (e) { logError('drive correo', e); }
     }
-    const root = await driveFolder(GOOGLE.folder, null);
-    const fotos = await driveFolder(GOOGLE.photos, root);
+    const ids = S.drive.ids || (S.drive.ids = {});
+    const root = await driveRoot(ids);
+    if (ids.root !== root) { ids.root = root; ids.fotos = null; save(); }
+    const fotosOk = await driveAlive(ids.fotos);
+    const fotos = fotosOk ? fotosOk.id : await driveFolder(GOOGLE.photos, root);
+    if (ids.fotos !== fotos) { ids.fotos = fotos; save(); }
     const up = S.drive.photos;
     for (const ps of S.photoSets) for (const pose of POSES) {
       const id = ps.photos[pose];
@@ -1729,9 +1756,11 @@
     }
     const json = new Blob([JSON.stringify({ app: 'gym-salinas', format: 1, version: APP_VERSION, exportedAt: new Date().toISOString(), state: S, photos: {} })], { type: 'application/json' });
     // Un solo archivo, siempre reescrito. Drive guarda solo sus versiones anteriores (30 días).
-    const did = await driveFind(GOOGLE.data, root, false);
+    const dOk = await driveAlive(ids.data);
+    let did = dOk ? dOk.id : await driveFind(GOOGLE.data, root, false);
     if (did) await driveUpdate(did, json);
-    else await driveCreate({ name: GOOGLE.data, parents: [root], mimeType: 'application/json' }, json);
+    else did = await driveCreate({ name: GOOGLE.data, parents: [root], mimeType: 'application/json' }, json);
+    ids.data = did;
     S.drive.last = Date.now(); S.drive.pending = false; S.lastBackup = Date.now();
     save();
   }
@@ -1757,8 +1786,7 @@
   async function restoreFromDrive() {
     ui.driveBusy = true; render();
     try {
-      const root = await driveFind(GOOGLE.folder, null, true);
-      const did = root ? await driveFind(GOOGLE.data, root, false) : null;
+      const did = await driveFind(GOOGLE.data, null, false);
       if (!did) { toast('No encontré respaldos de Gym Salinas en tu Drive'); return; }
       const data = await (await gfetch(GOOGLE.api + '/files/' + encodeURIComponent(did) + '?alt=media')).json();
       if (!data || data.app !== 'gym-salinas' || data.format !== 1) { toast('El respaldo de Drive no es válido'); return; }
@@ -1779,7 +1807,9 @@
             await DB.put(PH, id, b); n++;
           }
           S = ns;
-          if (!S.drive) S.drive = { email: '', week: null, last: null, pending: false, photos: map };
+          if (!S.drive) S.drive = { email: '', week: null, last: null, pending: false, photos: map, ids: {} };
+          if (!S.drive.ids) S.drive.ids = {};
+          S.drive.ids.data = did; S.drive.pending = false; // lo recuperado ya es lo que está en Drive
           await flushNow();
           ui.route = S.active ? 'entreno' : 'inicio';
           toast('Datos recuperados desde Drive' + (n ? ' con ' + n + ' fotos' : ''));
