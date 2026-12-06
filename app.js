@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.4.0';
+  const APP_VERSION = '1.4.1';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -448,10 +448,13 @@
   function activeW() { return S.active ? S.workouts.find(w => w.id === S.active) || null : null; }
   function workSets(e) { return e.sets.filter(s => !s.warmup); }
   function doneWork(e) { return e.sets.filter(s => !s.warmup && s.done); }
-  // La última vez que el ejercicio estuvo en un entreno, aunque no lo hayas hecho (para mostrar su nota)
-  function lastAppearance(key, excludeId) {
+  // La última nota que escribiste en este ejercicio, aunque ese día no lo hayas hecho
+  function lastNote(key, excludeId) {
     const ws = sortedWorkouts();
-    for (let i = ws.length - 1; i >= 0; i--) if (ws[i].id !== excludeId && ws[i].ex[key]) return { w: ws[i], e: ws[i].ex[key] };
+    for (let i = ws.length - 1; i >= 0; i--) {
+      const e = ws[i].ex[key];
+      if (ws[i].id !== excludeId && e && e.note) return { w: ws[i], e };
+    }
     return null;
   }
   function lastSession(key, excludeId) {
@@ -1077,9 +1080,10 @@
           prev.e.note ? h('p', { class: 'small', style: { marginTop: '2px' }, text: '📝 ' + prev.e.note }) : null),
         d.kind !== 'hiit' ? faceDots(prev.e.sets) : null));
     }
-    const la = lastAppearance(key, w.id);
-    if (la && la.e.note && (!prev || la.w.id !== prev.w.id)) {
-      parts.push(h('div', { class: 'card tight' }, h('p', { class: 'tiny muted', text: 'Nota del ' + fmtShort(la.w.date) + (la.e.status === 'skipped' ? ' · ese día no lo hiciste' : '') }), h('p', { class: 'small', text: '📝 ' + la.e.note })));
+    // Si la última nota no es de "la vez anterior", se muestra aparte con su fecha
+    const ln = lastNote(key, w.id);
+    if (ln && (!prev || ln.w.id !== prev.w.id)) {
+      parts.push(h('div', { class: 'card tight' }, h('p', { class: 'tiny muted', text: 'Última nota · ' + fmtShort(ln.w.date) + (ln.e.status === 'skipped' ? ' · ese día no lo hiciste' : '') }), h('p', { class: 'small', text: '📝 ' + ln.e.note })));
     }
     if (d.kind === 'hiit') { parts.push(hiitForm(w, e), noteBox(w, e, true)); return parts; }
     parts.push(setsCard(w, key, e, d, { live: true }));
@@ -1336,6 +1340,7 @@
         blocks.push(h('div', { class: 'card grid2' },
           h('label', { class: 'field' }, 'Nivel', numInput(x.level, { label: 'Nivel', min: 1, max: 50, dec: 0, set: v => { x.level = v; x.done = v != null; e.status = v != null ? 'done' : e.status; } })),
           h('label', { class: 'field' }, 'Minutos', numInput(x.minutes, { label: 'Minutos', min: 1, max: 120, dec: 0, set: v => { x.minutes = v || 10; } })),
+          h('label', { class: 'field', style: { gridColumn: '1 / -1' } }, 'Calent. km/h', numInput(x.warm, { label: 'Velocidad de calentamiento', min: 0, max: 30, set: v => { x.warm = v; } })),
           h('label', { class: 'field' }, 'Rápido km/h', numInput(x.fast, { label: 'Velocidad rápida', min: 0, max: 30, set: v => { x.fast = v; } })),
           h('label', { class: 'field' }, 'Lento km/h', numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; } }))));
       } else blocks.push(setsCard(w, k, e, d, { live: false }));
