@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.4.0';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -149,7 +149,7 @@
   function newSet() {
     return { id: uid(), warmup: false, done: false, face: null, doneAt: null, kg: null, each: null, count: 2, reps: null, ayuda: null, extra: null, salto: false, nivel: null, secs: null, sw: null };
   }
-  function exEntry(key, status, sets) { return { key, status, slow: false, sets: sets || [], hiit: null }; }
+  function exEntry(key, status, sets) { return { key, status, slow: false, sets: sets || [], hiit: null, note: '' }; }
 
   function seedDay0(st) {
     const mk = o => Object.assign(newSet(), { done: true }, o);
@@ -208,6 +208,7 @@
         if (!e || typeof e !== 'object') continue;
         const ne = exEntry(k, ['pending', 'done', 'skipped'].indexOf(e.status) >= 0 ? e.status : 'done', []);
         ne.slow = e.slow === true;
+        ne.note = str(e.note, 300);
         if (Array.isArray(e.sets)) for (const s of e.sets.slice(0, 60)) { const ns = normSet(s); if (ns) ne.sets.push(ns); }
         ne.hiit = normHiit(e.hiit);
         nw.ex[k] = ne;
@@ -447,6 +448,12 @@
   function activeW() { return S.active ? S.workouts.find(w => w.id === S.active) || null : null; }
   function workSets(e) { return e.sets.filter(s => !s.warmup); }
   function doneWork(e) { return e.sets.filter(s => !s.warmup && s.done); }
+  // La última vez que el ejercicio estuvo en un entreno, aunque no lo hayas hecho (para mostrar su nota)
+  function lastAppearance(key, excludeId) {
+    const ws = sortedWorkouts();
+    for (let i = ws.length - 1; i >= 0; i--) if (ws[i].id !== excludeId && ws[i].ex[key]) return { w: ws[i], e: ws[i].ex[key] };
+    return null;
+  }
   function lastSession(key, excludeId) {
     const ws = sortedWorkouts();
     for (let i = ws.length - 1; i >= 0; i--) {
@@ -602,11 +609,11 @@
     if (s.done) { undoSet(w, key, s); return; }
     if (s.sw) { s.secs = Math.round((s.secs || 0) + (now - s.sw) / 1000); s.sw = null; }
     s.done = true; s.doneAt = now;
-    if (!s.warmup) {
-      if (e.status !== 'pending') e.status = 'pending';
-      const left = workSets(e).filter(x => !x.done).length;
-      if (left === 0) { finishExercise(w, key, false, setId); return; }
-    }
+    // Calentamiento: sin descanso, pasas directo a la primera serie
+    if (s.warmup) { save(); render(); return; }
+    if (e.status !== 'pending') e.status = 'pending';
+    const left = workSets(e).filter(x => !x.done).length;
+    if (left === 0) { finishExercise(w, key, false, setId); return; }
     startRest('set', setId); save(); render();
   }
   function finishExercise(w, key, slow, from) {
@@ -1066,11 +1073,17 @@
       parts.push(h('div', { class: 'card tight between' },
         h('div', null, h('p', { class: 'tiny muted', text: 'La vez anterior · ' + fmtShort(prev.w.date) }),
           h('p', { class: 'strong', text: summarize(prev.e, d.kind) }),
-          prev.e.slow ? h('p', { class: 'tiny muted', text: 'Paraste por una serie lenta' }) : null),
+          prev.e.slow ? h('p', { class: 'tiny muted', text: 'Paraste por una serie lenta' }) : null,
+          prev.e.note ? h('p', { class: 'small', style: { marginTop: '2px' }, text: '📝 ' + prev.e.note }) : null),
         d.kind !== 'hiit' ? faceDots(prev.e.sets) : null));
     }
-    if (d.kind === 'hiit') { parts.push(hiitForm(w, e)); return parts; }
+    const la = lastAppearance(key, w.id);
+    if (la && la.e.note && (!prev || la.w.id !== prev.w.id)) {
+      parts.push(h('div', { class: 'card tight' }, h('p', { class: 'tiny muted', text: 'Nota del ' + fmtShort(la.w.date) + (la.e.status === 'skipped' ? ' · ese día no lo hiciste' : '') }), h('p', { class: 'small', text: '📝 ' + la.e.note })));
+    }
+    if (d.kind === 'hiit') { parts.push(hiitForm(w, e), noteBox(w, e, true)); return parts; }
     parts.push(setsCard(w, key, e, d, { live: true }));
+    parts.push(noteBox(w, e, true));
     if (d.kind !== 'hiit' && doneWork(e).length) parts.push(h('p', { class: 'tiny muted', style: { textAlign: 'center', margin: '-4px 0 4px' }, text: '¿Te equivocaste? Toca otra carita para cambiarla, o la misma para quitarla.' }));
     if (e.status === 'done' && !e.sets.some(s => !s.done)) {
       const nx = ui.stay === key ? w.current : nextPending(w, key);
@@ -1090,6 +1103,17 @@
     return parts;
   }
 
+  // Nota del ejercicio (p. ej. "la máquina estaba mala"). Se guarda mientras escribes
+  // y aparece la próxima vez en "La vez anterior".
+  function noteBox(w, e, live) {
+    const open = !!(e.note || ui.noteOpen === e);
+    if (!open) return h('button', { class: 'btn-link', style: { alignSelf: 'flex-start' }, onclick: () => { ui.noteOpen = e; render(); setTimeout(() => { const t = $('textarea.ex-note[data-new]'); if (t) t.focus(); }, 0); } }, '📝 Agregar nota');
+    const ta = h('textarea', { class: 'txt ex-note', maxlength: 300, rows: 2, placeholder: 'Ej.: la máquina estaba mala', 'aria-label': 'Nota del ejercicio', 'data-new': ui.noteOpen === e && !e.note ? '1' : null });
+    ta.value = e.note || '';
+    ta.addEventListener('input', () => { e.note = ta.value.slice(0, 300); if (live) touch(w); save(); });
+    return h('label', { class: 'field' }, 'Nota', ta);
+  }
+
   // Tabla de series, compartida por el entreno y la edición
   function setsCard(w, key, e, d, mode) {
     const live = mode.live;
@@ -1100,9 +1124,9 @@
     const headCols = kind === 'cajon' ? ['Serie', 'Nivel', 'Reps', live ? '¿Cómo salió?' : 'Carita']
       : kind === 'mancuerna' ? ['Serie', 'kg c/u', 'Reps', live ? '¿Cómo salió?' : 'Carita']
       : kind === 'extraTiempo' ? ['Serie', 'Tiempo', 'Segundos', '']
-      : kind === 'asistido' ? null
+      : kind === 'asistido' ? ['Serie', 'Reps', tg.ayuda ? 'Ayuda kg' : '', tg.extra ? 'Extra kg' : ''].sort((a, b) => (a === '' ? 1 : 0) - (b === '' ? 1 : 0))
       : ['Serie', 'kg', 'Reps', live ? '¿Cómo salió?' : 'Carita'];
-    if (headCols) rows.push(h('div', { class: 'set-head' }, headCols.map(c => h('span', { text: c }))));
+    if (headCols) rows.push(h('div', { class: 'set-head' + (kind === 'asistido' ? ' wrap' : '') }, headCols.map(c => h('span', { text: c }))));
     if (kind === 'mancuerna') {
       const cur = (e.sets.find(s => !s.done) || e.sets[e.sets.length - 1] || {}).count || 2;
       rows.unshift(h('div', { class: 'between', style: { padding: '6px 0' } }, h('span', { class: 'small muted', text: 'Mancuernas' }),
@@ -1274,8 +1298,9 @@
       h('div', { class: 'card', style: { display: 'flex', justifyContent: 'space-around' } }, ['r', 'n', 'l'].map(f => h('div', { class: 'row', style: { gap: '6px' }, 'aria-label': FACE_LABEL[f] + ': ' + fc[f] }, h('span', { class: 'face sel ' + f }, faceIco(f, 26)), h('span', { class: 'strong', text: String(fc[f]) })))),
       h('div', { class: 'card' }, w.order.map(k => {
         const e = w.ex[k];
-        return h('div', { class: 'between', style: { minHeight: '40px' } }, h('span', { class: e.status === 'done' ? 'strong' : 'muted', text: (e.status === 'done' ? '✓ ' : '— ') + exDef(k).name }),
+        const line = h('div', { class: 'between', style: { minHeight: '40px' } }, h('span', { class: e.status === 'done' ? 'strong' : 'muted', text: (e.status === 'done' ? '✓ ' : '— ') + exDef(k).name }),
           h('span', { class: 'small muted', text: e.status === 'done' ? summarize(e, exDef(k).kind) : 'No hecho' }));
+        return e.note ? [line, h('p', { class: 'small muted', style: { margin: '-6px 0 8px' }, text: '📝 ' + e.note })] : line;
       })),
       driveCard(true),
       h('button', { class: 'btn btn-primary', onclick: () => go('inicio', true) }, 'Listo')
@@ -1314,6 +1339,7 @@
           h('label', { class: 'field' }, 'Rápido km/h', numInput(x.fast, { label: 'Velocidad rápida', min: 0, max: 30, set: v => { x.fast = v; } })),
           h('label', { class: 'field' }, 'Lento km/h', numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; } }))));
       } else blocks.push(setsCard(w, k, e, d, { live: false }));
+      blocks.push(noteBox(w, e, false));
     }
     blocks.push(h('button', { class: 'btn btn-danger', onclick: () => confirmBox('¿Borrar este entreno?', 'Se borra del historial y de los gráficos. No se puede deshacer.', 'Borrar entreno', () => deleteWorkout(w.id), true) }, 'Borrar este entreno'));
     return blocks;
