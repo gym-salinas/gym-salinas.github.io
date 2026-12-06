@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.4.1';
+  const APP_VERSION = '1.4.2';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -178,7 +178,9 @@
   }
   function normHiit(x) {
     if (!x || typeof x !== 'object') return null;
-    return { level: num(x.level, 1, 50), minutes: num(x.minutes, 1, 180) || 10, warm: num(x.warm, 0, 40), fast: num(x.fast, 0, 40), slow: num(x.slow, 0, 40), done: x.done === true };
+    // El calentamiento va a la misma velocidad que los minutos lentos: si falta una, vale la otra.
+    const warm = num(x.warm, 0, 40), slow = num(x.slow, 0, 40);
+    return { level: num(x.level, 1, 50), minutes: num(x.minutes, 1, 180) || 10, warm: warm != null ? warm : slow, fast: num(x.fast, 0, 40), slow: slow != null ? slow : warm, done: x.done === true };
   }
   function normalizeState(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('estado inválido');
@@ -250,7 +252,8 @@
       for (const k of Object.keys(raw.hiitSpeeds)) {
         const x = raw.hiitSpeeds[k];
         if (!/^\d{1,2}$/.test(k) || !x) continue;
-        st.hiitSpeeds[k] = { warm: num(x.warm, 0, 40), fast: num(x.fast, 0, 40), slow: num(x.slow, 0, 40) };
+        const wa = num(x.warm, 0, 40), sl = num(x.slow, 0, 40);
+        st.hiitSpeeds[k] = { warm: wa != null ? wa : sl, fast: num(x.fast, 0, 40), slow: sl != null ? sl : wa };
       }
     }
     if (Array.isArray(raw.custom)) {
@@ -1202,28 +1205,27 @@
   function hiitForm(w, e) {
     const x = e.hiit;
     const lv = numInput(x.level, { label: 'Nivel', min: 1, max: 50, dec: 0, ph: 'Nivel', set: v => { x.level = v; }, touch: w });
-    const wIn = numInput(x.warm, { label: 'Velocidad de calentamiento', min: 0, max: 30, set: v => { x.warm = v; }, touch: w });
     const fIn = numInput(x.fast, { label: 'Velocidad rápida', min: 0, max: 30, set: v => { x.fast = v; }, touch: w });
-    const sIn = numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; }, touch: w });
+    const sIn = numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; x.warm = v; }, touch: w });
     // Al salir del nivel, completa las velocidades vacías con las de ese nivel, sin redibujar
     // (redibujar cerraba el teclado justo cuando tocabas el campo siguiente).
     lv.addEventListener('change', () => {
       const sp = x.level != null ? S.hiitSpeeds[String(x.level)] : null;
       if (!sp) return;
-      [['warm', wIn], ['fast', fIn], ['slow', sIn]].forEach(([k, el]) => {
+      [['fast', fIn], ['slow', sIn]].forEach(([k, el]) => {
         if (x[k] == null && sp[k] != null && document.activeElement !== el) { x[k] = sp[k]; el.value = fmtNum(sp[k], 1); el.classList.remove('bad'); }
       });
+      x.warm = x.slow;
       save();
     });
     return h('div', { class: 'card', style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
       h('div', { class: 'grid2' },
         h('label', { class: 'field' }, 'Nivel de hoy', lv),
         h('label', { class: 'field' }, 'Minutos', numInput(x.minutes, { label: 'Minutos', min: 1, max: 120, dec: 0, set: v => { x.minutes = v || 10; }, touch: w }))),
-      h('div', { class: 'grid3' },
-        h('label', { class: 'field' }, 'Calent. km/h', wIn),
+      h('div', { class: 'grid2' },
         h('label', { class: 'field' }, 'Rápido km/h', fIn),
         h('label', { class: 'field' }, 'Lento km/h', sIn)),
-      h('p', { class: 'tiny muted', text: 'Al escribir un nivel que ya usaste, las velocidades se completan solas.' }),
+      h('p', { class: 'tiny muted', text: 'El calentamiento va a la velocidad lenta. Al escribir un nivel que ya usaste, las velocidades se completan solas.' }),
       h('button', { class: 'btn btn-primary', onclick: () => {
         if (x.level == null) { toast('Escribe el nivel de hoy'); return; }
         x.done = true;
@@ -1340,9 +1342,8 @@
         blocks.push(h('div', { class: 'card grid2' },
           h('label', { class: 'field' }, 'Nivel', numInput(x.level, { label: 'Nivel', min: 1, max: 50, dec: 0, set: v => { x.level = v; x.done = v != null; e.status = v != null ? 'done' : e.status; } })),
           h('label', { class: 'field' }, 'Minutos', numInput(x.minutes, { label: 'Minutos', min: 1, max: 120, dec: 0, set: v => { x.minutes = v || 10; } })),
-          h('label', { class: 'field', style: { gridColumn: '1 / -1' } }, 'Calent. km/h', numInput(x.warm, { label: 'Velocidad de calentamiento', min: 0, max: 30, set: v => { x.warm = v; } })),
           h('label', { class: 'field' }, 'Rápido km/h', numInput(x.fast, { label: 'Velocidad rápida', min: 0, max: 30, set: v => { x.fast = v; } })),
-          h('label', { class: 'field' }, 'Lento km/h', numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; } }))));
+          h('label', { class: 'field' }, 'Lento km/h', numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; x.warm = v; } }))));
       } else blocks.push(setsCard(w, k, e, d, { live: false }));
       blocks.push(noteBox(w, e, false));
     }
