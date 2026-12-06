@@ -151,6 +151,12 @@ label.field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(
 .restbar .prog div{height:6px;border-radius:3px;background:#fff;width:0}
 .restbar .btn{background:#fff;border:0;color:#1557B0;font-size:15px}
 .restbar.ended .btn{color:#1E7A4A}
+.restbar.warn{background:#B45309;color:#fff}
+.restbar.warn .btn{color:#B45309}
+.restbar .done-msg,.restbar .done-btn{display:none}
+.restbar.ended .run{display:none}
+.restbar.ended .done-msg{display:block;font-size:28px;font-weight:700;line-height:1.15;margin:2px 0 4px}
+.restbar.ended .done-btn{display:block;min-height:52px;font-size:17px;font-weight:700}
 
 /* Gráficos */
 .chart svg{display:block;width:100%;height:auto}

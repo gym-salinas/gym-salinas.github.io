@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.1.3';
+  const APP_VERSION = '1.2.0';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -15,7 +15,7 @@
     pesoMuerto: { name: 'Peso muerto', kind: 'peso', sets: 3, reps: 7, warmup: true, target: '3 series × 7 reps', note: 'Siempre con más kg que la sentadilla' },
     bulgara: { name: 'Búlgara', kind: 'mancuerna', sets: 3, reps: 7, warmup: false, target: '3 series × 7 reps por pierna' },
     hiit: { name: 'HIIT', kind: 'hiit', sets: 0, warmup: false, target: 'Cinta · 2 min de calentamiento y 4 rondas de 1 min rápido y 1 lento' },
-    barras: { name: 'Barras', kind: 'asistido', sets: 3, reps: 8, warmup: false, target: '3 series × 8 a 12 reps', tg: ['salto', 'ayuda', 'extra'] },
+    barras: { name: 'Barras', kind: 'asistido', sets: 4, reps: 8, warmup: false, target: '4 series iguales × 8 a 12 reps', tg: ['salto', 'ayuda', 'extra'] },
     pressBanca: { name: 'Press banca', kind: 'peso', sets: 3, reps: 6, warmup: true, target: '3 series × 5 a 7 reps', note: 'Subir rápido' },
     remo: { name: 'Remo sentado', kind: 'peso', sets: 3, reps: 8, warmup: true, target: '3 series × 8 reps' },
     fondos: { name: 'Fondos asistidos', kind: 'asistido', sets: 3, reps: 8, warmup: false, target: '3 series × 8 a 12 reps', tg: ['ayuda', 'extra'] },
@@ -703,13 +703,14 @@
     document.querySelectorAll('[data-live]').forEach(el => {
       const k = el.getAttribute('data-live');
       if (k === 'total') el.textContent = w && w.startedAt ? fmtClock((now - w.startedAt) / 1000) : '';
-      else if (k === 'rest' && S.timer) { const rem = (S.timer.endsAt - now) / 1000; el.textContent = rem > 0 ? fmtClock(Math.ceil(rem)) : '+' + fmtClock(-rem); }
+      else if (k === 'rest' && S.timer) { const rem = (S.timer.endsAt - now) / 1000; el.textContent = fmtClock(Math.max(0, Math.ceil(rem))); }
       else if (k === 'restbar' && S.timer) { const tot = Math.max(1, S.timer.endsAt - S.timer.startedAt); el.style.width = Math.min(100, Math.max(0, ((now - S.timer.startedAt) / tot) * 100)) + '%'; }
       else if (k === 'restlabel' && S.timer) {
         const ended = S.timer.endsAt <= now;
-        el.textContent = ended ? '¡A la siguiente!' : 'Descanso';
+        const rem = (S.timer.endsAt - now) / 1000;
+        el.textContent = ended ? 'Terminó tu descanso' : 'Descanso';
         const bar = el.closest('.restbar');
-        if (bar) bar.classList.toggle('ended', ended);
+        if (bar) { bar.classList.toggle('ended', ended); bar.classList.toggle('warn', !ended && S.settings.warn > 0 && rem <= S.settings.warn); }
       } else if (k === 'sport' && S.sportTimer) el.textContent = fmtClock((now - S.sportTimer.startedAt) / 1000);
       else if (k === 'sw') { const s = findSet(el.getAttribute('data-set')); if (s) el.textContent = fmtClock((s.secs || 0) + (s.sw ? (now - s.sw) / 1000 : 0)); }
     });
@@ -1167,15 +1168,20 @@
       const idx = ws.findIndex(s => !s.done);
       next = exDef(w.current).name + (t.kind === 'set' && idx >= 0 ? ' · serie ' + (idx + 1) : '');
     }
-    return h('div', { class: 'restbar', role: 'timer', 'aria-label': 'Descanso' },
-      h('div', { class: 'between small' }, h('span', { 'data-live': 'restlabel', text: 'Descanso' }), next ? h('span', { text: 'Sigue: ' + next }) : null),
-      h('div', { class: 'row', style: { alignItems: 'baseline' } }, h('span', { class: 't', 'data-live': 'rest' }),
+    const ended = t.endsAt <= Date.now();
+    const close = () => { S.timer = null; save(); render(); };
+    // Mientras corre: tiempo, −30/+30 y Saltar. Al llegar a 0: aviso y un solo botón para seguir.
+    return h('div', { class: 'restbar' + (ended ? ' ended' : ''), role: 'timer', 'aria-label': 'Descanso' },
+      h('div', { class: 'between small' }, h('span', { 'data-live': 'restlabel', text: ended ? 'Terminó tu descanso' : 'Descanso' }), next ? h('span', { text: 'Sigue: ' + next }) : null),
+      h('div', { class: 'row run', style: { alignItems: 'baseline' } }, h('span', { class: 't', 'data-live': 'rest' }),
         h('span', { class: 'small', text: 'de ' + fmtClock((t.endsAt - t.startedAt) / 1000) + (S.settings.warn ? ' · vibra a los ' + S.settings.warn + ' s' : '') })),
-      h('div', { class: 'prog' }, h('div', { 'data-live': 'restbar' })),
-      h('div', { class: 'grid3' },
+      h('div', { class: 'prog run' }, h('div', { 'data-live': 'restbar' })),
+      h('div', { class: 'grid3 run' },
         h('button', { class: 'btn', onclick: () => adjustTimer(-30) }, '−30 s'),
         h('button', { class: 'btn', onclick: () => adjustTimer(30) }, '+30 s'),
-        h('button', { class: 'btn', onclick: () => { S.timer = null; save(); render(); } }, 'Saltar')));
+        h('button', { class: 'btn', onclick: close }, 'Saltar')),
+      h('p', { class: 'done-msg' }, t.kind === 'exercise' ? '¡Al siguiente ejercicio!' : '¡A la siguiente serie!'),
+      h('button', { class: 'btn btn-block done-btn', onclick: close }, 'Seguir'));
   }
   function askEnd(w) {
     const pend = w.order.filter(k => w.ex[k].status === 'pending' && !doneWork(w.ex[k]).length && !(w.ex[k].hiit && w.ex[k].hiit.done));
@@ -1872,7 +1878,9 @@
       h('div', { class: 'card tight' },
         stepper('Entre series', null, st.restSet, fmtClock, 30, 600, 15, v => { st.restSet = v; }),
         stepper('Entre ejercicios', null, st.restEx, fmtClock, 30, 600, 15, v => { st.restEx = v; }),
-        stepper('Vibración corta', 'Antes del final del descanso', st.warn, v => (v ? v + ' s' : 'No'), 0, 60, 5, v => { st.warn = v; })),
+        stepper('Vibración corta', 'Antes del final del descanso', st.warn, v => (v ? v + ' s' : 'No'), 0, 60, 5, v => { st.warn = v; }),
+        h('button', { class: 'btn btn-soft btn-block', style: { margin: '10px 0' }, onclick: () => { vib([500, 200, 500]); toast('Si no vibró, saca el celular del modo silencio'); } }, 'Probar vibración')),
+      h('p', { class: 'small muted', text: 'En modo silencio Android no deja vibrar a la app. En el gimnasio deja el celular en modo vibración.' }),
       h('h2', { text: 'Apariencia' }),
       h('div', { class: 'card tight' }, sw('Modo oscuro', st.dark, v => { st.dark = v; })),
       h('h2', { text: 'Opciones por ejercicio' }),
