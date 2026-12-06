@@ -1,12 +1,12 @@
 'use strict';
 // Gym Salinas: funciona sin internet y siempre busca la última versión.
 const PREFIX = 'gym-salinas-';
-const CACHE_NAME = PREFIX + 'v1.2.0';
+const CACHE_NAME = PREFIX + 'v1.2.2';
 const CORE = [
   './',
   './index.html',
-  './styles.css?v=1.2.0',
-  './app.js?v=1.2.0',
+  './styles.css?v=1.2.2',
+  './app.js?v=1.2.2',
   './manifest.json',
   './icon-192.png',
   './icon-512.png',

@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.2.2';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -137,7 +137,7 @@
   const ui = {
     route: 'inicio', calY: null, calM: null, chartKey: 'sentadilla', chartMetric: null, chartRange: '3m',
     pose: 'frente', cmpL: null, cmpR: null, editId: null, resumenId: null, sportDate: null,
-    lastTap: {}, banner: null, saveFailed: false, forgotAsked: false, nt: null, errors: [], noDb: false
+    lastTap: {}, lastFace: {}, banner: null, saveFailed: false, forgotAsked: false, nt: null, errors: [], noDb: false
   };
 
   function defaultSettings() {
@@ -173,7 +173,7 @@
       face: ['r', 'n', 'l'].indexOf(s.face) >= 0 ? s.face : null, doneAt: num(s.doneAt, 0, 9e15),
       kg: num(s.kg, 0, 1000), each: num(s.each, 0, 500), count: s.count === 1 ? 1 : 2, reps: num(s.reps, 0, 1000),
       ayuda: num(s.ayuda, 0, 300), extra: num(s.extra, 0, 300), salto: s.salto === true, nivel: num(s.nivel, 0, 50),
-      secs: num(s.secs, 0, 36000), sw: num(s.sw, 0, 9e15)
+      secs: num(s.secs, 0, 36000), sw: num(s.sw, 0, 9e15), added: s.added === true
     };
   }
   function normHiit(x) {
@@ -222,7 +222,7 @@
     if (raw.timer && typeof raw.timer === 'object' && st.active) {
       const t = raw.timer;
       const sa = num(t.startedAt, 0, 9e15), ea = num(t.endsAt, 0, 9e15);
-      if (sa && ea && ea >= sa) st.timer = { startedAt: sa, endsAt: ea, kind: t.kind === 'exercise' ? 'exercise' : 'set', warned: t.warned === true, ended: t.ended === true };
+      if (sa && ea && ea >= sa) st.timer = { startedAt: sa, endsAt: ea, kind: t.kind === 'exercise' ? 'exercise' : 'set', warned: t.warned === true, ended: t.ended === true, from: str(t.from, 40) || null };
     }
     if (raw.days && typeof raw.days === 'object') {
       for (const k of Object.keys(raw.days)) {
@@ -547,25 +547,28 @@
     go('entreno');
   }
   function nextPending(w, exclude) { return w.order.find(k => k !== exclude && w.ex[k] && w.ex[k].status === 'pending') || null; }
-  function startRest(kind) {
+  function startRest(kind, from) {
     const dur = kind === 'exercise' ? S.settings.restEx : S.settings.restSet;
     const now = Date.now();
-    S.timer = { startedAt: now, endsAt: now + dur * 1000, kind, warned: dur <= S.settings.warn, ended: false };
+    S.timer = { startedAt: now, endsAt: now + dur * 1000, kind, warned: dur <= S.settings.warn, ended: false, from: from || null };
   }
   function markFace(w, key, setId, face) {
     const e = w.ex[key];
     const s = e && e.sets.find(x => x.id === setId);
     if (!s) return;
     const now = Date.now();
-    if (ui.lastTap[setId] && now - ui.lastTap[setId] < 900) return;
-    ui.lastTap[setId] = now;
+    // Doble toque en la misma carita: se ignora. Tocar otra carita al tiro sí vale (es una corrección).
+    const lt = ui.lastFace[setId];
+    if (lt && now - lt.t < 900 && lt.f === face) return;
+    ui.lastFace[setId] = { t: now, f: face };
     touch(w);
+    if (s.done && s.face === face) { undoSet(w, key, s); return; }
     if (s.done) { s.face = face; save(); render(); return; }
     s.done = true; s.face = face; s.doneAt = now;
     if (e.status !== 'pending') e.status = 'pending';
     const left = workSets(e).filter(x => !x.done).length;
     if (face === 'l' && left > 0) {
-      startRest('set'); save(); render();
+      startRest('set', setId); save(); render();
       modal({
         title: 'Serie lenta',
         body: h('p', { text: 'Tu entrenador recomienda no seguir cuando la serie sale lenta. ¿Terminar el ejercicio?' }),
@@ -573,8 +576,18 @@
       });
       return;
     }
-    if (left === 0) { finishExercise(w, key, false); return; }
-    startRest('set'); save(); render();
+    if (left === 0) { finishExercise(w, key, false, setId); return; }
+    startRest('set', setId); save(); render();
+  }
+  // Quitar la carita (o el ✓): la serie vuelve a quedar pendiente, el ejercicio vuelve a ser el actual
+  // y, si el descanso lo había empezado esa serie, se cancela.
+  function undoSet(w, key, s) {
+    const e = w.ex[key];
+    s.done = false; s.face = null; s.doneAt = null;
+    if (e.status !== 'pending') e.status = 'pending';
+    w.current = key;
+    if (S.timer && S.timer.from === s.id) S.timer = null;
+    save(); render();
   }
   function markDone(w, key, setId) {
     const e = w.ex[key];
@@ -584,17 +597,17 @@
     if (ui.lastTap[setId] && now - ui.lastTap[setId] < 900) return;
     ui.lastTap[setId] = now;
     touch(w);
-    if (s.done) { s.done = false; s.doneAt = null; save(); render(); return; }
+    if (s.done) { undoSet(w, key, s); return; }
     if (s.sw) { s.secs = Math.round((s.secs || 0) + (now - s.sw) / 1000); s.sw = null; }
     s.done = true; s.doneAt = now;
     if (!s.warmup) {
       if (e.status !== 'pending') e.status = 'pending';
       const left = workSets(e).filter(x => !x.done).length;
-      if (left === 0) { finishExercise(w, key, false); return; }
+      if (left === 0) { finishExercise(w, key, false, setId); return; }
     }
-    startRest('set'); save(); render();
+    startRest('set', setId); save(); render();
   }
-  function finishExercise(w, key, slow) {
+  function finishExercise(w, key, slow, from) {
     const e = w.ex[key];
     if (!e) return;
     const any = doneWork(e).length > 0 || (e.hiit && e.hiit.done);
@@ -604,7 +617,7 @@
     touch(w);
     const nxt = nextPending(w, key);
     w.current = nxt;
-    if (nxt && any) startRest('exercise'); else if (!nxt) S.timer = null;
+    if (nxt && any) startRest('exercise', from); else if (!nxt) S.timer = null;
     save(); render();
   }
   function skipExercise(w, key) {
@@ -637,7 +650,9 @@
     const e = w.ex[key];
     const ws = workSets(e);
     const last = ws[ws.length - 1] || null;
-    e.sets.push(copyVals(newSet(), last, false));
+    const ns = copyVals(newSet(), last, false);
+    ns.added = true; // agregada con "+ Serie": se puede quitar si fue sin querer
+    e.sets.push(ns);
     e.status = 'pending';
     if (w.current !== key) w.current = key;
     touch(w); save(); render();
@@ -1045,6 +1060,7 @@
     }
     if (d.kind === 'hiit') { parts.push(hiitForm(w, e)); return parts; }
     parts.push(setsCard(w, key, e, d, { live: true }));
+    if (d.kind !== 'hiit' && doneWork(e).length) parts.push(h('p', { class: 'tiny muted', style: { textAlign: 'center', margin: '-4px 0 4px' }, text: '¿Te equivocaste? Toca otra carita para cambiarla, o la misma para quitarla.' }));
     parts.push(h('div', { class: 'grid2' },
       h('button', { class: 'btn btn-dashed', style: { gridColumn: '1 / -1' }, onclick: () => addSetTo(w, key) }, '+ Serie'),
       h('button', { class: 'btn', onclick: () => deferExercise(w, key) }, 'Dejar para después'),
@@ -1079,7 +1095,8 @@
       const label = s.warmup ? 'Calent.' : String(++workIdx);
       const cur = live && s === firstOpen;
       const tch = live ? w : null;
-      const del = !live ? h('button', { class: 'icon-btn sm', 'aria-label': 'Borrar serie ' + label, onclick: () => { e.sets = e.sets.filter(x => x !== s); save(); render(); } }, ico('trash', 16)) : null;
+      const canDel = !live || (s.added && !s.done);
+      const del = canDel ? h('button', { class: 'icon-btn sm', 'aria-label': 'Borrar serie ' + label, onclick: () => { e.sets = e.sets.filter(x => x !== s); if (live) touch(w); save(); render(); } }, ico('trash', 16)) : null;
       const labelEl = h('div', { class: 'lbl' }, label, del);
       if (kind === 'asistido') {
         const fields = [numInput(s.reps, { label: 'Reps serie ' + label, min: 0, max: 200, dec: 0, ph: 'reps', set: v => { s.reps = v; }, touch: tch })];
@@ -1878,8 +1895,7 @@
       h('div', { class: 'card tight' },
         stepper('Entre series', null, st.restSet, fmtClock, 30, 600, 15, v => { st.restSet = v; }),
         stepper('Entre ejercicios', null, st.restEx, fmtClock, 30, 600, 15, v => { st.restEx = v; }),
-        stepper('Vibración corta', 'Antes del final del descanso', st.warn, v => (v ? v + ' s' : 'No'), 0, 60, 5, v => { st.warn = v; }),
-        h('button', { class: 'btn btn-soft btn-block', style: { margin: '10px 0' }, onclick: () => { vib([500, 200, 500]); toast('Si no vibró, saca el celular del modo silencio'); } }, 'Probar vibración')),
+        stepper('Vibración corta', 'Antes del final del descanso', st.warn, v => (v ? v + ' s' : 'No'), 0, 60, 5, v => { st.warn = v; })),
       h('p', { class: 'small muted', text: 'En modo silencio Android no deja vibrar a la app. En el gimnasio deja el celular en modo vibración.' }),
       h('h2', { text: 'Apariencia' }),
       h('div', { class: 'card tight' }, sw('Modo oscuro', st.dark, v => { st.dark = v; })),
