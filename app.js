@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.2.2';
+  const APP_VERSION = '1.3.0';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -531,7 +531,8 @@
     const pw = prev ? prev.e.sets.find(s => s.warmup && s.done) : null;
     const pk = prev ? doneWork(prev.e) : [];
     if (d.warmup) e.sets.push(copyVals(newSet(), pw, true));
-    const n = d.custom ? Math.max(1, pk.length) : Math.max(1, d.sets);
+    // Extras y cajón repiten las filas de la vez anterior (el cajón puede ir por niveles); el resto sigue el plan.
+    const n = d.custom ? Math.max(1, pk.length) : d.kind === 'cajon' ? Math.max(1, d.sets, pk.length) : Math.max(1, d.sets);
     for (let i = 0; i < n; i++) e.sets.push(copyVals(newSet(), pk[i] || pk[pk.length - 1] || null, false));
     return e;
   }
@@ -551,6 +552,7 @@
     const dur = kind === 'exercise' ? S.settings.restEx : S.settings.restSet;
     const now = Date.now();
     S.timer = { startedAt: now, endsAt: now + dur * 1000, kind, warned: dur <= S.settings.warn, ended: false, from: from || null };
+    if (kind !== 'exercise') ui.stay = null;
   }
   function markFace(w, key, setId, face) {
     const e = w.ex[key];
@@ -617,7 +619,7 @@
     touch(w);
     const nxt = nextPending(w, key);
     w.current = nxt;
-    if (nxt && any) startRest('exercise', from); else if (!nxt) S.timer = null;
+    if (nxt && any) { startRest('exercise', from); ui.stay = key; } else if (!nxt) S.timer = null;
     save(); render();
   }
   function skipExercise(w, key) {
@@ -833,6 +835,8 @@
   function reminders() {
     const out = [];
     const t = today();
+    // Cronómetro de deporte corriendo: que no quede olvidado si cerraste la app
+    if (S.sportTimer) out.push([h('span', null, 'Cronómetro de deporte corriendo · ', h('span', { class: 'strong', 'data-live': 'sport' })), 'Ver', () => { ui.sportDate = t; go('deporte'); }]);
     const lw = S.weights[S.weights.length - 1];
     if (!lw) out.push(['Anota tu peso corporal para empezar el registro.', 'Anotar', weightModal]);
     else if (daysBetween(lw.date, t) >= S.settings.weightDays) out.push(['Toca pesarte: tu último registro fue hace ' + daysBetween(lw.date, t) + ' días.', 'Anotar', weightModal]);
@@ -841,7 +845,7 @@
     else if (daysBetween(lp.date, t) >= S.settings.photoDays) out.push(['Toca una nueva tanda de fotos.', 'Fotos', () => go('fotos')]);
     if (S.drive && S.drive.pending) out.push(['El respaldo en Google Drive quedó pendiente.', 'Respaldar', () => driveRun('backup')]);
     else if (!S.drive && S.workouts.length > 1 && (!S.lastBackup || Date.now() - S.lastBackup > 7 * DAY_MS)) out.push(['Respaldo pendiente: conecta Google Drive o descárgalo.', 'Respaldar', () => go('config')]);
-    return out.map(r => h('div', { class: 'banner' }, h('span', { text: r[0] }), h('button', { class: 'btn btn-soft', onclick: r[2] }, r[1])));
+    return out.map(r => h('div', { class: 'banner' }, typeof r[0] === 'string' ? h('span', { text: r[0] }) : r[0], h('button', { class: 'btn btn-soft', onclick: r[2] }, r[1])));
   }
   function screenInicio() {
     const t = today();
@@ -1013,29 +1017,36 @@
         h('button', { class: 'btn btn-primary', onclick: () => { w.warmupDone = true; w.current = first; touch(w); save(); render(); } }, 'Listo, empezar')));
       return out;
     }
-    out.push(chipsRow(w));
-    if (!w.current || !w.ex[w.current]) {
+    const shown = shownKey(w);
+    out.push(chipsRow(w, shown));
+    if (!shown) {
       out.push(h('div', { class: 'card', style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
         h('h1', { text: '¡Todo listo!' }),
         h('p', { class: 'muted', text: 'Hiciste todos los ejercicios de hoy.' }),
         h('button', { class: 'btn btn-primary', onclick: () => askEnd(w) }, 'Terminar entreno'),
         h('button', { class: 'btn btn-dashed', onclick: () => extraModal(w) }, '+ Ejercicio extra')));
     } else {
-      out.push(exerciseView(w, w.current));
+      out.push(exerciseView(w, shown));
     }
     if (S.timer) out.push(restBar(w));
     return out;
   }
-  function chipsRow(w) {
+  // Durante el descanso entre ejercicios sigues viendo el que terminaste, para anotar la última serie.
+  // Al tocar Seguir, Saltar o "Ir a…", pasas al siguiente.
+  function shownKey(w) {
+    if (ui.stay && S.timer && S.timer.kind === 'exercise' && w.ex[ui.stay]) return ui.stay;
+    return w.current && w.ex[w.current] ? w.current : null;
+  }
+  function chipsRow(w, shown) {
     const chips = [h('button', { class: 'chip done', onclick: () => { w.warmupDone = false; save(); render(); } }, '✓ Calentamiento')];
     for (const k of w.order) {
       const e = w.ex[k];
       const st = e.status;
-      const cls = k === w.current ? 'chip cur' : st === 'done' ? 'chip done' : st === 'skipped' ? 'chip skip' : 'chip';
-      chips.push(h('button', { class: cls, 'aria-current': k === w.current ? 'step' : null, onclick: () => {
+      const cls = k === shown ? 'chip cur' : st === 'done' ? 'chip done' : st === 'skipped' ? 'chip skip' : 'chip';
+      chips.push(h('button', { class: cls, 'aria-current': k === shown ? 'step' : null, onclick: () => {
         if (st === 'skipped') e.status = 'pending';
-        w.current = k; touch(w); save(); render();
-      } }, (st === 'done' && k !== w.current ? '✓ ' : '') + exDef(k).name));
+        ui.stay = null; w.current = k; touch(w); save(); render();
+      } }, (st === 'done' && k !== shown ? '✓ ' : '') + exDef(k).name));
     }
     chips.push(h('button', { class: 'chip add', onclick: () => extraModal(w) }, '+ Extra'));
     const row = h('div', { class: 'chips', role: 'navigation', 'aria-label': 'Ejercicios de hoy' }, chips);
@@ -1061,6 +1072,14 @@
     if (d.kind === 'hiit') { parts.push(hiitForm(w, e)); return parts; }
     parts.push(setsCard(w, key, e, d, { live: true }));
     if (d.kind !== 'hiit' && doneWork(e).length) parts.push(h('p', { class: 'tiny muted', style: { textAlign: 'center', margin: '-4px 0 4px' }, text: '¿Te equivocaste? Toca otra carita para cambiarla, o la misma para quitarla.' }));
+    if (e.status === 'done' && !e.sets.some(s => !s.done)) {
+      const nx = ui.stay === key ? w.current : nextPending(w, key);
+      parts.push(h('div', { class: 'grid2' },
+        h('button', { class: 'btn btn-dashed', style: { gridColumn: '1 / -1' }, onclick: () => { ui.stay = null; addSetTo(w, key); } }, '+ Serie'),
+        h('button', { class: 'btn btn-primary', style: { gridColumn: '1 / -1' }, onclick: () => { ui.stay = null; w.current = nx; touch(w); save(); render(); } },
+          nx ? 'Ir a ' + exDef(nx).name.toLowerCase() : 'Listo con los ejercicios')));
+      return parts;
+    }
     parts.push(h('div', { class: 'grid2' },
       h('button', { class: 'btn btn-dashed', style: { gridColumn: '1 / -1' }, onclick: () => addSetTo(w, key) }, '+ Serie'),
       h('button', { class: 'btn', onclick: () => deferExercise(w, key) }, 'Dejar para después'),
@@ -1117,7 +1136,7 @@
         a = numInput(s.each, { label: 'kg de cada mancuerna serie ' + label, min: 0, max: 200, ph: 'kg', set: v => { s.each = v; }, touch: tch });
         b = numInput(s.reps, { label: 'Reps serie ' + label, min: 0, max: 200, dec: 0, ph: d.reps ? String(d.reps) : 'reps', set: v => { s.reps = v; }, touch: tch });
       } else if (kind === 'extraTiempo') {
-        a = h('div', { class: 'row', style: { gap: '6px' } },
+        a = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' } },
           h('span', { class: 'strong', 'data-live': 'sw', 'data-set': s.id, text: fmtClock(s.secs || 0) }),
           live && !s.done ? h('button', { class: 'toggle-chip', 'aria-pressed': s.sw ? 'true' : 'false', onclick: () => {
             const now = Date.now();
@@ -1154,20 +1173,28 @@
   }
   function hiitForm(w, e) {
     const x = e.hiit;
-    const fill = () => {
-      const sp = x.level != null ? S.hiitSpeeds[String(x.level)] : null;
-      if (sp) { if (x.warm == null) x.warm = sp.warm; if (x.fast == null) x.fast = sp.fast; if (x.slow == null) x.slow = sp.slow; }
-    };
     const lv = numInput(x.level, { label: 'Nivel', min: 1, max: 50, dec: 0, ph: 'Nivel', set: v => { x.level = v; }, touch: w });
-    lv.addEventListener('change', () => { fill(); save(); render(); });
+    const wIn = numInput(x.warm, { label: 'Velocidad de calentamiento', min: 0, max: 30, set: v => { x.warm = v; }, touch: w });
+    const fIn = numInput(x.fast, { label: 'Velocidad rápida', min: 0, max: 30, set: v => { x.fast = v; }, touch: w });
+    const sIn = numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; }, touch: w });
+    // Al salir del nivel, completa las velocidades vacías con las de ese nivel, sin redibujar
+    // (redibujar cerraba el teclado justo cuando tocabas el campo siguiente).
+    lv.addEventListener('change', () => {
+      const sp = x.level != null ? S.hiitSpeeds[String(x.level)] : null;
+      if (!sp) return;
+      [['warm', wIn], ['fast', fIn], ['slow', sIn]].forEach(([k, el]) => {
+        if (x[k] == null && sp[k] != null && document.activeElement !== el) { x[k] = sp[k]; el.value = fmtNum(sp[k], 1); el.classList.remove('bad'); }
+      });
+      save();
+    });
     return h('div', { class: 'card', style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
       h('div', { class: 'grid2' },
         h('label', { class: 'field' }, 'Nivel de hoy', lv),
         h('label', { class: 'field' }, 'Minutos', numInput(x.minutes, { label: 'Minutos', min: 1, max: 120, dec: 0, set: v => { x.minutes = v || 10; }, touch: w }))),
       h('div', { class: 'grid3' },
-        h('label', { class: 'field' }, 'Calent. km/h', numInput(x.warm, { label: 'Velocidad de calentamiento', min: 0, max: 30, set: v => { x.warm = v; }, touch: w })),
-        h('label', { class: 'field' }, 'Rápido km/h', numInput(x.fast, { label: 'Velocidad rápida', min: 0, max: 30, set: v => { x.fast = v; }, touch: w })),
-        h('label', { class: 'field' }, 'Lento km/h', numInput(x.slow, { label: 'Velocidad lenta', min: 0, max: 30, set: v => { x.slow = v; }, touch: w }))),
+        h('label', { class: 'field' }, 'Calent. km/h', wIn),
+        h('label', { class: 'field' }, 'Rápido km/h', fIn),
+        h('label', { class: 'field' }, 'Lento km/h', sIn)),
       h('p', { class: 'tiny muted', text: 'Al escribir un nivel que ya usaste, las velocidades se completan solas.' }),
       h('button', { class: 'btn btn-primary', onclick: () => {
         if (x.level == null) { toast('Escribe el nivel de hoy'); return; }
@@ -1186,7 +1213,7 @@
       next = exDef(w.current).name + (t.kind === 'set' && idx >= 0 ? ' · serie ' + (idx + 1) : '');
     }
     const ended = t.endsAt <= Date.now();
-    const close = () => { S.timer = null; save(); render(); };
+    const close = () => { S.timer = null; ui.stay = null; save(); render(); };
     // Mientras corre: tiempo, −30/+30 y Saltar. Al llegar a 0: aviso y un solo botón para seguir.
     return h('div', { class: 'restbar' + (ended ? ' ended' : ''), role: 'timer', 'aria-label': 'Descanso' },
       h('div', { class: 'between small' }, h('span', { 'data-live': 'restlabel', text: ended ? 'Terminó tu descanso' : 'Descanso' }), next ? h('span', { text: 'Sigue: ' + next }) : null),
@@ -1949,7 +1976,7 @@
       const tabs = NO_TABS.indexOf(ui.route) < 0;
       const content = fn();
       const main = h('main', { class: 'screen' + (tabs ? ' with-tabs' : '') + (ui.route === 'entreno' && S.timer ? ' with-rest' : '') }, content);
-      app.replaceChildren(main, tabs ? tabbar() : null);
+      if (tabs) app.replaceChildren(main, tabbar()); else app.replaceChildren(main); // replaceChildren(null) escribiría "null"
       render._route = ui.route;
       if (keepY) window.scrollTo(0, keepY);
       hydratePhotos(); updateLive(); manageWake();
