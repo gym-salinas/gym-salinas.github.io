@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.4.2';
+  const APP_VERSION = '1.5.0';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -149,12 +149,14 @@
   function newSet() {
     return { id: uid(), warmup: false, done: false, face: null, doneAt: null, kg: null, each: null, count: 2, reps: null, ayuda: null, extra: null, salto: false, nivel: null, secs: null, sw: null };
   }
+  const BOX = [20, 24, 30];
+  const boxFromLevel = v => (v === 1 ? 20 : v === 2 ? 24 : v === 3 ? 30 : v);
   function exEntry(key, status, sets) { return { key, status, slow: false, sets: sets || [], hiit: null, note: '' }; }
 
   function seedDay0(st) {
     const mk = o => Object.assign(newSet(), { done: true }, o);
     const w = { id: uid(), type: 'piernas', date: '2026-12-05', startedAt: null, endedAt: null, lastActivity: null, warmupDone: true, current: null, order: DAYS.piernas.slice(), ex: {}, day0: true };
-    w.ex.cajon = exEntry('cajon', 'done', [mk({ nivel: 1, reps: 30 }), mk({ nivel: 2, reps: 20 })]);
+    w.ex.cajon = exEntry('cajon', 'done', [mk({ nivel: 20, reps: 30 }), mk({ nivel: 24, reps: 20 })]);
     w.ex.sentadilla = exEntry('sentadilla', 'done', [mk({ warmup: true, kg: 20, reps: 5 }), mk({ kg: 30, reps: 5 }), mk({ kg: 30, reps: 5 }), mk({ kg: 30, reps: 5 })]);
     w.ex.pesoMuerto = exEntry('pesoMuerto', 'done', [mk({ warmup: true, kg: 30, reps: 7 }), mk({ kg: 40, reps: 7 }), mk({ kg: 40, reps: 7 }), mk({ kg: 40, reps: 7 })]);
     w.ex.bulgara = exEntry('bulgara', 'done', [mk({ each: 10, count: 2, reps: 7 }), mk({ each: 10, count: 2, reps: 7 })]);
@@ -212,6 +214,7 @@
         ne.slow = e.slow === true;
         ne.note = str(e.note, 300);
         if (Array.isArray(e.sets)) for (const s of e.sets.slice(0, 60)) { const ns = normSet(s); if (ns) ne.sets.push(ns); }
+        if (k === 'cajon') for (const x of ne.sets) x.nivel = boxFromLevel(x.nivel);
         ne.hiit = normHiit(e.hiit);
         nw.ex[k] = ne;
       }
@@ -503,7 +506,7 @@
     const ws = doneWork(e);
     if (!ws.length) return 'Sin series';
     const r = s => (s.reps != null ? fmtNum(s.reps, 0) : '—');
-    if (kind === 'cajon') return ws.map(s => 'Nivel ' + (s.nivel != null ? fmtNum(s.nivel, 0) : '—') + ' × ' + r(s)).join(' · ');
+    if (kind === 'cajon') return ws.map(s => (s.nivel != null ? fmtNum(s.nivel, 0) + '"' : '—') + ' × ' + r(s)).join(' · ');
     if (kind === 'extraTiempo') return ws.map(s => fmtClock(s.secs || 0)).join(' · ');
     if (kind === 'asistido') {
       const ay = ws.map(s => s.ayuda).filter(v => v != null);
@@ -544,8 +547,10 @@
     const pw = prev ? prev.e.sets.find(s => s.warmup && s.done) : null;
     const pk = prev ? doneWork(prev.e) : [];
     if (d.warmup) e.sets.push(copyVals(newSet(), pw, true));
-    // Extras y cajón repiten las filas de la vez anterior (el cajón puede ir por niveles); el resto sigue el plan.
-    const n = d.custom ? Math.max(1, pk.length) : d.kind === 'cajon' ? Math.max(1, d.sets, pk.length) : Math.max(1, d.sets);
+    // Los extras repiten las filas de la vez anterior; el resto sigue el plan.
+    // El cajón es una sola tanda: toma la última altura y reps que usaste.
+    if (d.kind === 'cajon') { e.sets.push(copyVals(newSet(), pk[pk.length - 1] || null, false)); return e; }
+    const n = d.custom ? Math.max(1, pk.length) : Math.max(1, d.sets);
     for (let i = 0; i < n; i++) e.sets.push(copyVals(newSet(), pk[i] || pk[pk.length - 1] || null, false));
     return e;
   }
@@ -1095,13 +1100,13 @@
     if (e.status === 'done' && !e.sets.some(s => !s.done)) {
       const nx = ui.stay === key ? w.current : nextPending(w, key);
       parts.push(h('div', { class: 'grid2' },
-        h('button', { class: 'btn btn-dashed', style: { gridColumn: '1 / -1' }, onclick: () => { ui.stay = null; addSetTo(w, key); } }, '+ Serie'),
+        d.kind === 'cajon' ? null : h('button', { class: 'btn btn-dashed', style: { gridColumn: '1 / -1' }, onclick: () => { ui.stay = null; addSetTo(w, key); } }, '+ Serie'),
         h('button', { class: 'btn btn-primary', style: { gridColumn: '1 / -1' }, onclick: () => { ui.stay = null; w.current = nx; touch(w); save(); render(); } },
           nx ? 'Ir a ' + exDef(nx).name.toLowerCase() : 'Listo con los ejercicios')));
       return parts;
     }
     parts.push(h('div', { class: 'grid2' },
-      h('button', { class: 'btn btn-dashed', style: { gridColumn: '1 / -1' }, onclick: () => addSetTo(w, key) }, '+ Serie'),
+      d.kind === 'cajon' ? null : h('button', { class: 'btn btn-dashed', style: { gridColumn: '1 / -1' }, onclick: () => addSetTo(w, key) }, '+ Serie'),
       h('button', { class: 'btn', onclick: () => deferExercise(w, key) }, 'Dejar para después'),
       h('button', { class: 'btn', onclick: () => {
         if (!doneWork(e).length) confirmBox('¿Saltar ' + d.name.toLowerCase() + '?', 'No marcaste ninguna serie.', 'Saltar ejercicio', () => skipExercise(w, key));
@@ -1128,12 +1133,13 @@
     const tg = (S.settings.tg[key]) || {};
     const firstOpen = live ? e.sets.find(s => !s.done && !s.warmup) : null;
     const rows = [];
-    const headCols = kind === 'cajon' ? ['Serie', 'Nivel', 'Reps', live ? '¿Cómo salió?' : 'Carita']
+    const headCols = kind === 'cajon' ? null
       : kind === 'mancuerna' ? ['Serie', 'kg c/u', 'Reps', live ? '¿Cómo salió?' : 'Carita']
       : kind === 'extraTiempo' ? ['Serie', 'Tiempo', 'Segundos', '']
       : kind === 'asistido' ? ['Serie', 'Reps', tg.ayuda ? 'Ayuda kg' : '', tg.extra ? 'Extra kg' : ''].sort((a, b) => (a === '' ? 1 : 0) - (b === '' ? 1 : 0))
       : ['Serie', 'kg', 'Reps', live ? '¿Cómo salió?' : 'Carita'];
     if (headCols) rows.push(h('div', { class: 'set-head' + (kind === 'asistido' ? ' wrap' : '') }, headCols.map(c => h('span', { text: c }))));
+    if (kind === 'cajon') rows.push(h('div', { class: 'set-head wrap' }, h('span', { text: 'Serie' }), h('span', { style: { gridColumn: 'span 2' }, text: 'Altura del cajón' }), h('span', { text: 'Reps' })));
     if (kind === 'mancuerna') {
       const cur = (e.sets.find(s => !s.done) || e.sets[e.sets.length - 1] || {}).count || 2;
       rows.unshift(h('div', { class: 'between', style: { padding: '6px 0' } }, h('span', { class: 'small muted', text: 'Mancuernas' }),
@@ -1159,11 +1165,15 @@
         rows.push(h('div', { class: 'set-row wrap' + (cur ? ' cur' : '') }, labelEl, fields, bottom));
         return;
       }
-      let a, b;
       if (kind === 'cajon') {
-        a = numInput(s.nivel, { label: 'Nivel serie ' + label, min: 1, max: 50, dec: 0, ph: 'nivel', set: v => { s.nivel = v; }, touch: tch });
-        b = numInput(s.reps, { label: 'Reps serie ' + label, min: 0, max: 500, dec: 0, ph: '60-100', set: v => { s.reps = v; }, touch: tch });
-      } else if (kind === 'mancuerna') {
+        const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Altura del cajón serie ' + label, style: { gridColumn: 'span 2' } },
+          BOX.map(v => h('button', { 'aria-pressed': s.nivel === v ? 'true' : 'false', 'aria-label': v + ' pulgadas', onclick: () => { s.nivel = v; if (tch) touch(tch); save(); render(); } }, v + '"')));
+        const reps = numInput(s.reps, { label: 'Reps serie ' + label, min: 0, max: 500, dec: 0, ph: '60-100', set: v => { s.reps = v; }, touch: tch });
+        rows.push(h('div', { class: 'set-row wrap' + (cur ? ' cur' : '') }, labelEl, seg, reps, h('div', { class: 'set-faces' }, h('span'), facesFor(w, key, s, live))));
+        return;
+      }
+      let a, b;
+      if (kind === 'mancuerna') {
         a = numInput(s.each, { label: 'kg de cada mancuerna serie ' + label, min: 0, max: 200, ph: 'kg', set: v => { s.each = v; }, touch: tch });
         b = numInput(s.reps, { label: 'Reps serie ' + label, min: 0, max: 200, dec: 0, ph: d.reps ? String(d.reps) : 'reps', set: v => { s.reps = v; }, touch: tch });
       } else if (kind === 'extraTiempo') {
