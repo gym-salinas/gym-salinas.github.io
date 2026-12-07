@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const APP_VERSION = '1.5.0';
+  const APP_VERSION = '1.5.1';
   const DB_NAME = 'gym_salinas_db';
   const KV = 'kv';
   const PH = 'photos';
@@ -141,7 +141,7 @@
   };
 
   function defaultSettings() {
-    return { restSet: 150, restEx: 120, warn: 20, dark: false, weightDays: 14, photoDays: 42, tg: { barras: { salto: true, ayuda: true, extra: false }, fondos: { ayuda: true, extra: false } } };
+    return { restSet: 150, restEx: 120, restWarm: 90, warn: 20, dark: false, weightDays: 14, photoDays: 42, tg: { barras: { salto: true, ayuda: true, extra: false }, fondos: { ayuda: true, extra: false } } };
   }
   function emptyState() {
     return { v: 1, settings: defaultSettings(), workouts: [], active: null, timer: null, days: {}, weights: [], photoSets: [], hiitSpeeds: {}, custom: [], sportTimer: null, lastBackup: null, seeded: false, drive: null };
@@ -192,6 +192,7 @@
     const d = st.settings;
     d.restSet = num(rs.restSet, 15, 900) || d.restSet;
     d.restEx = num(rs.restEx, 15, 900) || d.restEx;
+    d.restWarm = num(rs.restWarm, 15, 900) || d.restWarm;
     d.warn = num(rs.warn, 0, 120) != null ? rs.warn : d.warn;
     d.dark = rs.dark === true;
     d.weightDays = num(rs.weightDays, 1, 90) || d.weightDays;
@@ -228,7 +229,7 @@
     if (raw.timer && typeof raw.timer === 'object' && st.active) {
       const t = raw.timer;
       const sa = num(t.startedAt, 0, 9e15), ea = num(t.endsAt, 0, 9e15);
-      if (sa && ea && ea >= sa) st.timer = { startedAt: sa, endsAt: ea, kind: t.kind === 'exercise' ? 'exercise' : 'set', warned: t.warned === true, ended: t.ended === true, from: str(t.from, 40) || null };
+      if (sa && ea && ea >= sa) st.timer = { startedAt: sa, endsAt: ea, kind: t.kind === 'exercise' || t.kind === 'warm' ? t.kind : 'set', warned: t.warned === true, ended: t.ended === true, from: str(t.from, 40) || null };
     }
     if (raw.days && typeof raw.days === 'object') {
       for (const k of Object.keys(raw.days)) {
@@ -567,7 +568,7 @@
   }
   function nextPending(w, exclude) { return w.order.find(k => k !== exclude && w.ex[k] && w.ex[k].status === 'pending') || null; }
   function startRest(kind, from) {
-    const dur = kind === 'exercise' ? S.settings.restEx : S.settings.restSet;
+    const dur = kind === 'exercise' ? S.settings.restEx : kind === 'warm' ? S.settings.restWarm : S.settings.restSet;
     const now = Date.now();
     S.timer = { startedAt: now, endsAt: now + dur * 1000, kind, warned: dur <= S.settings.warn, ended: false, from: from || null };
     if (kind !== 'exercise') ui.stay = null;
@@ -620,8 +621,8 @@
     if (s.done) { undoSet(w, key, s); return; }
     if (s.sw) { s.secs = Math.round((s.secs || 0) + (now - s.sw) / 1000); s.sw = null; }
     s.done = true; s.doneAt = now;
-    // Calentamiento: sin descanso, pasas directo a la primera serie
-    if (s.warmup) { save(); render(); return; }
+    // Calentamiento del ejercicio: descanso corto (1:30) antes de la primera serie
+    if (s.warmup) { startRest('warm', setId); save(); render(); return; }
     if (e.status !== 'pending') e.status = 'pending';
     const left = workSets(e).filter(x => !x.done).length;
     if (left === 0) { finishExercise(w, key, false, setId); return; }
@@ -1250,7 +1251,7 @@
       const e = w.ex[w.current];
       const ws = workSets(e);
       const idx = ws.findIndex(s => !s.done);
-      next = exDef(w.current).name + (t.kind === 'set' && idx >= 0 ? ' · serie ' + (idx + 1) : '');
+      next = exDef(w.current).name + (t.kind !== 'exercise' && idx >= 0 ? ' · serie ' + (idx + 1) : '');
     }
     const ended = t.endsAt <= Date.now();
     const close = () => { S.timer = null; ui.stay = null; save(); render(); };
@@ -1264,7 +1265,7 @@
         h('button', { class: 'btn', onclick: () => adjustTimer(-30) }, '−30 s'),
         h('button', { class: 'btn', onclick: () => adjustTimer(30) }, '+30 s'),
         h('button', { class: 'btn', onclick: close }, 'Saltar')),
-      h('p', { class: 'done-msg' }, t.kind === 'exercise' ? '¡Al siguiente ejercicio!' : '¡A la siguiente serie!'),
+      h('p', { class: 'done-msg' }, t.kind === 'exercise' ? '¡Al siguiente ejercicio!' : t.kind === 'warm' ? '¡A la primera serie!' : '¡A la siguiente serie!'),
       h('button', { class: 'btn btn-block done-btn', onclick: close }, 'Seguir'));
   }
   function askEnd(w) {
@@ -1962,6 +1963,7 @@
       backBtn('Inicio', () => go('inicio', true)), h('h1', { text: 'Configuración' }),
       h('h2', { text: 'Descansos' }),
       h('div', { class: 'card tight' },
+        stepper('Tras el calentamiento', 'Antes de la primera serie', st.restWarm, fmtClock, 15, 600, 15, v => { st.restWarm = v; }),
         stepper('Entre series', null, st.restSet, fmtClock, 30, 600, 15, v => { st.restSet = v; }),
         stepper('Entre ejercicios', null, st.restEx, fmtClock, 30, 600, 15, v => { st.restEx = v; }),
         stepper('Vibración corta', 'Antes del final del descanso', st.warn, v => (v ? v + ' s' : 'No'), 0, 60, 5, v => { st.warn = v; })),
